@@ -1,0 +1,299 @@
+blueprint:
+  name: KAJPLANS Sun Elevation Lighting
+  author: Nicroxio
+  description: >
+    Drive color-capable KAJPLANS/Matter-over-Thread lights from Home
+    Assistant's sun elevation. The lights fade in with warm sunrise tones,
+    hold a comfortable warm white through the day, shift through sunset colors,
+    turn dim red after sunset, and shut off at the configured quiet-hour time.
+  domain: automation
+  source_url: https://github.com/Nicroxio/kajplans-sun-elevation-lighting-blueprint/blob/main/blueprints/automation/kajplans/sun_elevation_lighting.yaml
+  input:
+    target_lights:
+      name: Lights
+      description: Color-capable light entity or light group to control.
+      selector:
+        target:
+          entity:
+            domain: light
+
+    shutoff_time:
+      name: Night shutoff time
+      description: Time to turn the lights off until the next sunrise fade begins.
+      default: "01:00:00"
+      selector:
+        time:
+
+    transition_seconds:
+      name: Transition seconds
+      description: Fade duration used for each automatic update.
+      default: 60
+      selector:
+        number:
+          min: 0
+          max: 600
+          step: 5
+          mode: box
+          unit_of_measurement: s
+
+    sunrise_start_elevation:
+      name: Sunrise fade start elevation
+      description: Sun elevation, in degrees, where the morning fade may begin.
+      default: -6
+      selector:
+        number:
+          min: -18
+          max: 0
+          step: 0.5
+          mode: slider
+          unit_of_measurement: °
+
+    horizon_elevation:
+      name: Horizon elevation
+      description: Elevation treated as sunrise/sunset. Leave at 0 for most homes.
+      default: 0
+      selector:
+        number:
+          min: -6
+          max: 6
+          step: 0.5
+          mode: slider
+          unit_of_measurement: °
+
+    day_elevation:
+      name: Daytime elevation
+      description: Sun elevation where the lights settle into daytime warm white.
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 45
+          step: 0.5
+          mode: slider
+          unit_of_measurement: °
+
+    sunrise_min_brightness:
+      name: Sunrise minimum brightness
+      description: Brightness at the beginning of the morning fade.
+      default: 5
+      selector:
+        number:
+          min: 1
+          max: 100
+          step: 1
+          mode: slider
+          unit_of_measurement: "%"
+
+    day_brightness:
+      name: Day brightness
+      description: Brightness used for daytime warm white.
+      default: 85
+      selector:
+        number:
+          min: 1
+          max: 100
+          step: 1
+          mode: slider
+          unit_of_measurement: "%"
+
+    night_start_brightness:
+      name: Night red starting brightness
+      description: Brightness just after sunset before the slow night dim.
+      default: 25
+      selector:
+        number:
+          min: 1
+          max: 100
+          step: 1
+          mode: slider
+          unit_of_measurement: "%"
+
+    night_min_brightness:
+      name: Night red minimum brightness
+      description: Brightness reached near the shutoff time.
+      default: 2
+      selector:
+        number:
+          min: 1
+          max: 100
+          step: 1
+          mode: slider
+          unit_of_measurement: "%"
+
+mode: restart
+max_exceeded: silent
+
+trigger:
+  - platform: homeassistant
+    event: start
+    id: startup
+  - platform: sun
+    event: sunrise
+    id: sunrise
+  - platform: sun
+    event: sunset
+    id: sunset
+  - platform: time
+    at: !input shutoff_time
+    id: shutoff
+  - platform: time_pattern
+    minutes: "/5"
+    id: periodic
+
+variables:
+  shutoff_time: !input shutoff_time
+  transition_seconds: !input transition_seconds
+  sunrise_start_elevation: !input sunrise_start_elevation
+  horizon_elevation: !input horizon_elevation
+  day_elevation: !input day_elevation
+  sunrise_min_brightness: !input sunrise_min_brightness
+  day_brightness: !input day_brightness
+  night_start_brightness: !input night_start_brightness
+  night_min_brightness: !input night_min_brightness
+
+action:
+  - choose:
+      - alias: "Off after the quiet-hour shutoff until the sunrise fade begins"
+        conditions:
+          - condition: template
+            value_template: >-
+              {% set elevation = state_attr('sun.sun', 'elevation') | float(0) %}
+              {% set after_shutoff = as_timestamp(now()) >= as_timestamp(today_at(shutoff_time)) %}
+              {% set sunrise_ready = state_attr('sun.sun', 'rising') == true and elevation >= (sunrise_start_elevation | float) %}
+              {{ (trigger is defined and trigger.id == 'shutoff') or
+                 (is_state('sun.sun', 'below_horizon') and now().hour < 12 and after_shutoff and not sunrise_ready) }}
+        sequence:
+          - service: light.turn_off
+            target: !input target_lights
+            data:
+              transition: "{{ transition_seconds | int }}"
+
+      - alias: "Morning sunrise fade"
+        conditions:
+          - condition: template
+            value_template: >-
+              {% set elevation = state_attr('sun.sun', 'elevation') | float(0) %}
+              {{ state_attr('sun.sun', 'rising') == true
+                 and elevation >= (sunrise_start_elevation | float)
+                 and elevation < (day_elevation | float) }}
+        sequence:
+          - service: light.turn_on
+            target: !input target_lights
+            data:
+              transition: "{{ transition_seconds | int }}"
+              brightness_pct: >-
+                {% set elevation = state_attr('sun.sun', 'elevation') | float(0) %}
+                {% set start = sunrise_start_elevation | float %}
+                {% set finish = day_elevation | float %}
+                {% set span = finish - start %}
+                {% set ratio = 1 if span <= 0 else (elevation - start) / span %}
+                {% set ratio = 0 if ratio < 0 else 1 if ratio > 1 else ratio %}
+                {{ (sunrise_min_brightness + (day_brightness - sunrise_min_brightness) * ratio) | round(0) | int }}
+              rgb_color:
+                - 255
+                - >-
+                  {% set elevation = state_attr('sun.sun', 'elevation') | float(0) %}
+                  {% set start = sunrise_start_elevation | float %}
+                  {% set finish = day_elevation | float %}
+                  {% set span = finish - start %}
+                  {% set ratio = 1 if span <= 0 else (elevation - start) / span %}
+                  {% set ratio = 0 if ratio < 0 else 1 if ratio > 1 else ratio %}
+                  {{ (95 + 125 * ratio) | round(0) | int }}
+                - >-
+                  {% set elevation = state_attr('sun.sun', 'elevation') | float(0) %}
+                  {% set start = sunrise_start_elevation | float %}
+                  {% set finish = day_elevation | float %}
+                  {% set span = finish - start %}
+                  {% set ratio = 1 if span <= 0 else (elevation - start) / span %}
+                  {% set ratio = 0 if ratio < 0 else 1 if ratio > 1 else ratio %}
+                  {{ (25 + 145 * ratio) | round(0) | int }}
+
+      - alias: "Daytime warm white"
+        conditions:
+          - condition: template
+            value_template: >-
+              {{ (state_attr('sun.sun', 'elevation') | float(0)) >= (day_elevation | float) }}
+        sequence:
+          - service: light.turn_on
+            target: !input target_lights
+            data:
+              transition: "{{ transition_seconds | int }}"
+              brightness_pct: "{{ day_brightness | int }}"
+              rgb_color:
+                - 255
+                - 220
+                - 170
+
+      - alias: "Evening sunset fade"
+        conditions:
+          - condition: template
+            value_template: >-
+              {% set elevation = state_attr('sun.sun', 'elevation') | float(0) %}
+              {{ state_attr('sun.sun', 'rising') != true
+                 and elevation >= (horizon_elevation | float)
+                 and elevation < (day_elevation | float) }}
+        sequence:
+          - service: light.turn_on
+            target: !input target_lights
+            data:
+              transition: "{{ transition_seconds | int }}"
+              brightness_pct: >-
+                {% set elevation = state_attr('sun.sun', 'elevation') | float(0) %}
+                {% set start = horizon_elevation | float %}
+                {% set finish = day_elevation | float %}
+                {% set span = finish - start %}
+                {% set ratio = 1 if span <= 0 else 1 - ((elevation - start) / span) %}
+                {% set ratio = 0 if ratio < 0 else 1 if ratio > 1 else ratio %}
+                {{ (day_brightness + (night_start_brightness - day_brightness) * ratio) | round(0) | int }}
+              rgb_color:
+                - 255
+                - >-
+                  {% set elevation = state_attr('sun.sun', 'elevation') | float(0) %}
+                  {% set start = horizon_elevation | float %}
+                  {% set finish = day_elevation | float %}
+                  {% set span = finish - start %}
+                  {% set ratio = 1 if span <= 0 else 1 - ((elevation - start) / span) %}
+                  {% set ratio = 0 if ratio < 0 else 1 if ratio > 1 else ratio %}
+                  {{ (220 + (80 - 220) * ratio) | round(0) | int }}
+                - >-
+                  {% set elevation = state_attr('sun.sun', 'elevation') | float(0) %}
+                  {% set start = horizon_elevation | float %}
+                  {% set finish = day_elevation | float %}
+                  {% set span = finish - start %}
+                  {% set ratio = 1 if span <= 0 else 1 - ((elevation - start) / span) %}
+                  {% set ratio = 0 if ratio < 0 else 1 if ratio > 1 else ratio %}
+                  {{ (170 + (20 - 170) * ratio) | round(0) | int }}
+
+      - alias: "After-sunset dark red dim"
+        conditions:
+          - condition: template
+            value_template: "{{ is_state('sun.sun', 'below_horizon') }}"
+        sequence:
+          - service: light.turn_on
+            target: !input target_lights
+            data:
+              transition: "{{ transition_seconds | int }}"
+              brightness_pct: >-
+                {% set now_ts = as_timestamp(now()) %}
+                {% set sunset_ts = as_timestamp(state_attr('sun.sun', 'next_setting')) - 86400 %}
+                {% set cutoff_today = as_timestamp(today_at(shutoff_time)) %}
+                {% set cutoff_ts = cutoff_today + (86400 if now_ts > cutoff_today else 0) %}
+                {% set span = cutoff_ts - sunset_ts %}
+                {% set ratio = 1 if span <= 0 else (now_ts - sunset_ts) / span %}
+                {% set ratio = 0 if ratio < 0 else 1 if ratio > 1 else ratio %}
+                {{ (night_start_brightness + (night_min_brightness - night_start_brightness) * ratio) | round(0) | int }}
+              rgb_color:
+                - 120
+                - 0
+                - 0
+
+    default:
+      - service: light.turn_on
+        target: !input target_lights
+        data:
+          transition: "{{ transition_seconds | int }}"
+          brightness_pct: "{{ day_brightness | int }}"
+          rgb_color:
+            - 255
+            - 220
+            - 170
