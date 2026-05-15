@@ -7,6 +7,7 @@ Home Assistant automation blueprint for color-capable KAJPLANS lights, including
 ## What it does
 
 - Updates on Home Assistant startup, sunrise, sunset, the shutoff time, and every 5 minutes.
+- Respects manual light changes so periodic updates do not immediately overwrite user/device actions.
 - Fades in during the morning using warm orange sunrise tones.
 - Holds a bright warm-white color during the day.
 - Fades through orange/red sunset tones as the sun lowers.
@@ -26,6 +27,7 @@ https://raw.githubusercontent.com/Nicroxio/kajplans-sun-elevation-lighting-bluep
 - **Lights**: one color-capable light entity, multiple entities, or a light group.
 - **Night shutoff time**: defaults to `01:00:00`.
 - **Transition seconds**: fade duration for each automatic update.
+- **Manual action hold minutes**: defaults to `60`, which pauses automatic updates for one hour after a user/device changes a selected light. Automatic control resumes on the next periodic update after the hold expires. Set to `0` to hold indefinitely until the automation is run manually.
 - **Sunrise fade start elevation**: defaults to `-6°`.
 - **Horizon elevation**: defaults to `0°`.
 - **Daytime elevation**: defaults to `10°`.

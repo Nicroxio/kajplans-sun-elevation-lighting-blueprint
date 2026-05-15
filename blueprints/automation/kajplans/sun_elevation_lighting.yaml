@@ -36,6 +36,21 @@ blueprint:
           mode: box
           unit_of_measurement: s
 
+    manual_override_minutes:
+      name: Manual action hold minutes
+      description: >
+        Prevent automatic updates after a selected light is changed directly by
+        a Home Assistant user or a device/physical control. Set to 0 to hold
+        indefinitely until this automation is run manually.
+      default: 60
+      selector:
+        number:
+          min: 0
+          max: 1440
+          step: 5
+          mode: box
+          unit_of_measurement: min
+
     sunrise_start_elevation:
       name: Sunrise fade start elevation
       description: Sun elevation, in degrees, where the morning fade may begin.
@@ -141,8 +156,10 @@ trigger:
     id: periodic
 
 variables:
+  target_lights: !input target_lights
   shutoff_time: !input shutoff_time
   transition_seconds: !input transition_seconds
+  manual_override_minutes: !input manual_override_minutes
   sunrise_start_elevation: !input sunrise_start_elevation
   horizon_elevation: !input horizon_elevation
   day_elevation: !input day_elevation
@@ -150,9 +167,38 @@ variables:
   day_brightness: !input day_brightness
   night_start_brightness: !input night_start_brightness
   night_min_brightness: !input night_min_brightness
+  manual_override_active: >-
+    {% if trigger is not defined %}
+      false
+    {% else %}
+      {% set hold_minutes = manual_override_minutes | int(0) %}
+      {% set hold_seconds = hold_minutes * 60 %}
+      {% set entity_ids = target_lights.entity_id | default([]) %}
+      {% set lights = expand(entity_ids) | list %}
+      {% set ns = namespace(active=false) %}
+      {% for light in lights %}
+        {% set context_user_id = light.context.user_id | default(none) %}
+        {% set context_parent_id = light.context.parent_id | default(none) %}
+        {% set user_changed = context_user_id is not none and context_parent_id is none %}
+        {% set unmanaged_change = context_user_id is none and context_parent_id is none and (trigger.id | default('')) != 'startup' %}
+        {% set age_seconds = as_timestamp(now()) - as_timestamp(light.last_updated) %}
+        {% set within_hold = hold_minutes == 0 or age_seconds <= hold_seconds %}
+        {% if (user_changed or unmanaged_change) and within_hold %}
+          {% set ns.active = true %}
+        {% endif %}
+      {% endfor %}
+      {{ ns.active }}
+    {% endif %}
 
 action:
   - choose:
+      - alias: "Respect manual light changes"
+        conditions:
+          - condition: template
+            value_template: "{{ manual_override_active | bool(false) }}"
+        sequence:
+          - stop: "Skipped automatic update because a target light was changed manually."
+
       - alias: "Off after the quiet-hour shutoff until the sunrise fade begins"
         conditions:
           - condition: template
